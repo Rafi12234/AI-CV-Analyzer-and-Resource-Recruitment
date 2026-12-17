@@ -28,6 +28,10 @@ Prerequisites: MySQL Server 8.0.16+ or 8.4, Python 3.11/3.12, Node.js 20.19+ (or
    ```
 5. Open **http://127.0.0.1:8000** and sign in with your owner email/password.
 
+### Windows Application Control / prebuilt frontend
+
+If Windows refuses to load Rollup's native `.node` extension or another frontend build binary, do not turn off security controls. Use the verified frontend build from the repository's [GitHub Actions](https://github.com/Rafi12234/AI-CV-Analyzer-and-Resource-Recruitment/actions) run matching your checked-out commit. Download the artifact named `cv-mapping-frontend` (sign in to GitHub), then extract its contents directly into `frontend/dist`. Check that `frontend/dist/index.html` and `frontend/dist/assets/` exist. No local npm install or build is required when using these static files. For a fresh install, run `powershell -ExecutionPolicy Bypass -File .\setup.ps1 -BackendOnly` before extracting; if your existing setup already verified the database and created the owner, skip setup and launch with `start.ps1`. Node.js is not required on the prebuilt-only path. Backend native dependencies may still require administrator-approved installation on a managed Windows machine.
+
 For development, run the backend and Vite in separate terminals (after setup):
 ```powershell
 cd backend

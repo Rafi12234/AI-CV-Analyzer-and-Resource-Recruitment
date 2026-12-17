@@ -49,3 +49,11 @@ jobs:
         run: |
           npm ci
           npm run build
+      - name: Package frontend for Windows installations
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cv-mapping-frontend
+          path: frontend/dist/
+          if-no-files-found: error
+          retention-days: 90
