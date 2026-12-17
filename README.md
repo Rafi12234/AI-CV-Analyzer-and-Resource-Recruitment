@@ -1,49 +1,248 @@
 # AI CV Analyzer & Resource Recruitment
 
-A React + FastAPI module backed by your existing **MySQL database (cv_mapping_db)**. Create position profiles and their output fields, bulk-upload CVs, review documented candidate evidence, and export position-wise Excel files.
+A CV mapping and recruitment management module built with React, Python FastAPI, MySQL and Google Gemini. Create positions with configurable requirements and output fields, upload CVs in batches, review evidence and export position-wise candidate information to Excel.
 
-## Local setup (Windows)
+[![CV module tests](https://github.com/Rafi12234/AI-CV-Analyzer-and-Resource-Recruitment/actions/workflows/ci.yml/badge.svg)](https://github.com/Rafi12234/AI-CV-Analyzer-and-Resource-Recruitment/actions/workflows/ci.yml)
 
-Prerequisites: MySQL Server 8.0.16+ or 8.4, Python 3.11/3.12, Node.js 20.19+ (or 22.12+), and npm. MySQL Workbench is only the client; ensure the MySQL Server service is running.
+## Tech stack
 
-1. Clone this repository. If you have already executed the supplied SQL script, do **not** recreate the database. For new installations, run `database/CV_Mapping_Database_Setup.sql` in MySQL Workbench.
-2. Open PowerShell in the repository root:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\setup.ps1
-   ```
-   This creates the virtual environment, installs dependencies, asks for your local MySQL connection, verifies schema version 1.0.0, creates your first owner account if one does not already exist, generates a random application secret, and builds the frontend. There is no default password.
-3. Edit `backend/.env`:
-   ```dotenv
-   GEMINI_API_KEY=key1,key2,key3
-   GEMINI_MODEL=gemini-3.5-flash-lite
-   GEMINI_PROJECT_ID=your-existing-google-project-id
-   GEMINI_RPM=5
-   GEMINI_TPM=60000
-   GEMINI_RPD=50
-   ```
-   Set **actual** model availability and project quotas shown in Google AI Studio. The defaults are conservative examples, not guaranteed provider quotas. Keep all credentials in the same authorized project for this deployment. The scheduler will not treat each key as an independent quota. Free-tier daily limits may mean a large batch takes multiple days. Never commit the .env file.
-4. Run:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\start.ps1
-   ```
-5. Open **http://127.0.0.1:8000** and sign in with your owner email/password.
+| Layer | Technology |
+| --- | --- |
+| Frontend | React 19, Vite, Lucide |
+| Backend | Python 3.11/3.12, FastAPI, Uvicorn |
+| Database | MySQL 8.0.16+ / 8.4, SQLAlchemy Core, PyMySQL |
+| AI | Gemini API with persistent job scheduling and credential health checks |
+| Document processing | PyMuPDF, python-docx, optional Tesseract OCR |
+| Reports | openpyxl (Excel) |
+
+## Quick start — existing installation (Windows)
+
+Use this section if the database has already been verified and an owner account has been created. **Do not recreate the database, delete your virtual environment, reset your owner password, or run setup again for normal use.**
+
+Open the project folder in VS Code and use PowerShell. Ensure the MySQL Server service is running.
+
+**1. Update the code** (in the repository root):
+
+~~~powershell
+git pull origin main
+~~~
+
+**2. Configure Gemini:** open the existing backend/.env, add your own keys and check the model/project quota settings (see [configuration](#gemini-configuration)). Do not replace the file, because it contains your MySQL connection and application secret.
+
+~~~powershell
+notepad .\backend\.env
+~~~
+
+**3. Start the backend — terminal 1** (from the repository root):
+
+~~~powershell
+cd backend
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+~~~
+
+You can also activate the environment with .\.venv\Scripts\Activate.ps1 and use python instead of the explicit executable. Activation is optional.
+
+**4. Start the frontend — terminal 2** (open a separate terminal in the repository root):
+
+~~~powershell
+cd frontend
+npm ci
+npm run dev
+~~~
+
+Run npm ci only on the first installation or when the lockfile changes. npm install also works for normal development. Keep both terminals running. The development frontend proxies /api to FastAPI; no additional CORS or API URL configuration is required for the default ports.
+
+**5. Open the application:** http://127.0.0.1:5173 and sign in using the owner email and password you chose during setup.
+
+| Service | Address |
+| --- | --- |
+| React development UI | http://127.0.0.1:5173 |
+| FastAPI documentation | http://127.0.0.1:8000/docs |
+| API/database health check | http://127.0.0.1:8000/api/health |
+| MySQL | 127.0.0.1:3306 |
+
+A successful health check returns {"status":"ok"}; it does not prove that Gemini is reachable. Use the in-app settings to check the configured key count, then test with a synthetic CV.
+
+## First-time installation (Windows)
+
+### Prerequisites
+
+- Git and a terminal (PowerShell / VS Code).
+- Python 3.11 or 3.12, available as python.
+- MySQL Server 8.0.16+ or 8.4, running locally. MySQL Workbench alone is not the database server.
+- Node.js 20.19+ or 22.12+ and npm for local frontend development; not required when using the prebuilt frontend.
+- A Google AI Studio project and Gemini API key(s) for CV analysis.
+
+### Step 1 — clone and prepare MySQL
+
+~~~powershell
+git clone https://github.com/Rafi12234/AI-CV-Analyzer-and-Resource-Recruitment.git
+cd AI-CV-Analyzer-and-Resource-Recruitment
+~~~
+
+If you have not already created the database, open database/CV_Mapping_Database_Setup.sql in MySQL Workbench and execute the entire script against your local server. The default database is cv_mapping_db. Do not reimport into an existing installation just to start the application.
+
+### Step 2 — install and initialize the backend manually
+
+~~~powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m app.setup_local
+~~~
+
+If a working virtual environment already exists, skip creating it. Setup creates backend/.env from the example if necessary, verifies the schema, configures the connection, generates APP_SECRET and creates the first owner account only when there is no existing owner.
+
+| Prompt | What to enter |
+| --- | --- |
+| MySQL host | Press Enter for 127.0.0.1, or enter your actual server host |
+| MySQL user | Your database username (root is the local default) |
+| MySQL port | Press Enter for 3306, or enter your configured port |
+| MySQL password | The existing MySQL account password; leave blank only if the account actually has no password or the correct password is already saved |
+| Owner name | Your administrator's full name |
+| Owner email | The email address you will use to sign in |
+| Owner password | Choose a new application password (minimum 12 characters) |
+| Confirm owner password | Enter exactly the same application password |
+
+Password input is intentionally invisible in the terminal, even while typing. The owner password is independent of your MySQL password. There are no default application credentials; passwords are hashed, not stored as readable text. If an owner exists, setup preserves that account. It does **not** reset a forgotten password.
+
+The success message is: "Database verified. Edit backend/.env and add GEMINI_API_KEY."
+
+### Step 3 — configure Gemini and run
+
+Edit the existing backend/.env as described below. Follow the two-terminal commands in [Quick start](#quick-start--existing-installation-windows) to start the frontend and backend. For a first install, do not run git pull unless you need to update.
+
+### Alternative — automated setup
+
+From the repository root, the optional setup script performs the backend steps above and installs/builds the React frontend:
+
+~~~powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
+~~~
+
+Use it only for initial setup. To initialize just the backend, use the -BackendOnly option:
+
+~~~powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1 -BackendOnly
+~~~
+
+For normal development, use the two-terminal approach instead.
+
+## Gemini configuration
+
+Modify **backend/.env**, not a frontend file. The following are example values, not live credentials or guaranteed quotas.
+
+~~~dotenv
+GEMINI_API_KEY=key1,key2,key3
+GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_PROJECT_ID=your-existing-google-project-id
+GEMINI_RPM=5
+GEMINI_TPM=60000
+GEMINI_RPD=50
+GEMINI_TIMEOUT_SECONDS=90
+GEMINI_SERVICE_TIER=free_test
+REAL_CV_PROCESSING_APPROVED=false
+WORKER_ENABLED=true
+~~~
+
+- Replace the example keys with actual comma-separated keys from your authorized Google project. No line breaks or separate key variables are needed.
+- Choose a model currently available to your project and enter the actual request/minute, tokens/minute and request/day limits shown in Google AI Studio. The template defaults are conservative examples, not provider guarantees.
+- Keep keys in the same authorized project. Multiple keys do not multiply project quotas. The scheduler changes credentials after eligible failures, applies cooldowns and retries, and respects shared rate limits.
+- Restart the backend after editing .env. Never commit actual credentials or paste secrets into support messages.
+
+**Data protection:** free mode is intended for synthetic or truly anonymized, non-confidential test CVs. Real candidate data requires an appropriately approved paid service, privacy and retention review, and the explicit paid-processing settings mentioned below.
+
+## Run the production build locally (single terminal)
+
+If local frontend build tools are working:
+
+~~~powershell
+cd frontend
+npm ci
+npm run build
+cd ..
+powershell -ExecutionPolicy Bypass -File .\start.ps1
+~~~
+
+Open http://127.0.0.1:8000. FastAPI serves both the built frontend and API; do not start a separate Vite server when using this mode. This is local single-origin serving, not a fully hardened internet deployment.
 
 ### Windows Application Control / prebuilt frontend
 
-If Windows refuses to load Rollup's native `.node` extension or another frontend build binary, do not turn off security controls. Use the verified frontend build from the repository's [GitHub Actions](https://github.com/Rafi12234/AI-CV-Analyzer-and-Resource-Recruitment/actions) run matching your checked-out commit. Download the artifact named `cv-mapping-frontend` (sign in to GitHub), then extract its contents directly into `frontend/dist`. Check that `frontend/dist/index.html` and `frontend/dist/assets/` exist. No local npm install or build is required when using these static files. For a fresh install, run `powershell -ExecutionPolicy Bypass -File .\setup.ps1 -BackendOnly` before extracting; if your existing setup already verified the database and created the owner, skip setup and launch with `start.ps1`. Node.js is not required on the prebuilt-only path. Backend native dependencies may still require administrator-approved installation on a managed Windows machine.
+If Windows blocks Rollup's native .node extension or another frontend build binary, npm may install successfully but Vite may fail. Reinstalling npm does not change the device's application-control policy. Keep security controls enabled; ask the device administrator for an approved installation if needed.
 
-For development, run the backend and Vite in separate terminals (after setup):
-```powershell
+1. Pull the current main branch. On [GitHub Actions](https://github.com/Rafi12234/AI-CV-Analyzer-and-Resource-Recruitment/actions), open the successful **CV module tests** run matching your checked-out commit.
+2. Sign in to GitHub and download the artifact named **cv-mapping-frontend** from that run.
+3. Extract the ZIP contents directly into frontend/dist. Check that the paths are frontend/dist/index.html and frontend/dist/assets/, not an extra nested folder.
+4. If the backend and owner were already set up, do not rerun setup. Otherwise perform backend-only setup as above.
+5. In the repository root run the start.ps1 command from the previous section, then open http://127.0.0.1:8000.
+
+The artifact contains only the tested static frontend, which avoids requiring Node.js or Rollup on the target PC. Builds are published for successful pushes to main and expire according to repository artifact retention. Backend native dependencies may still require administrator approval.
+
+## Troubleshooting
+
+| Symptom | Action |
+| --- | --- |
+| "DLL load failed while importing _result_cy" | SQLAlchemy's optional compiled extension was blocked. See the supported pure-Python installation below. |
+| "Application Control policy has blocked this file" mentioning Rollup | Use the matching prebuilt frontend or have the device administrator approve the required software. |
+| "Database verified" followed by frontend build failure | Backend setup and owner creation already completed. Do not reset the database or repeat setup. |
+| Invalid email or password | Use the exact owner email and application password selected during setup, not your MySQL credentials. Too many attempts temporarily rate-limit login. |
+| Database connection refused / access denied | Ensure MySQL Server is running, confirm backend/.env host, port, username, password and DB_NAME. |
+| APP_SECRET is missing | Run python -m app.setup_local from backend with its virtual environment Python. |
+| Frontend not built on port 8000 | Use the Vite UI on port 5173, or build/extract frontend/dist for single-origin serving. |
+| Port 5173 or 8000 already in use | Stop the old development process and restart using the documented ports; Vite uses a fixed backend proxy. |
+| Gemini jobs wait, fail with 429, or time out | Verify project keys, model, actual quota, and network availability. Check job status and retry failed items when quota allows. |
+| pip/npm update or funding notice | Informational; it does not mean setup failed. |
+| Other native dependency DLL blocked | Do not disable device security. Consult the device administrator for an approved package/installation. |
+
+To install SQLAlchemy without its optional compiled extensions (when its import is blocked), run these from the repository root:
+
+~~~powershell
+$env:DISABLE_SQLALCHEMY_CEXT = "1"
+.\backend\.venv\Scripts\python.exe -m pip install --force-reinstall --no-cache-dir --no-binary=SQLAlchemy --no-deps "SQLAlchemy>=2.0.36,<2.2"
+.\backend\.venv\Scripts\python.exe -c "import sqlalchemy; print(sqlalchemy.__version__)"
+~~~
+
+After verification, continue from the failed setup step. This uses SQLAlchemy's documented source-build option rather than turning off Windows security.
+
+## Linux / macOS
+
+Use the same SQL schema and .env settings. From the repository root:
+
+~~~bash
 cd backend
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
-```powershell
-cd frontend
-npm run dev
-```
-Open http://127.0.0.1:5173. Rebuild with `npm run build` after frontend changes for single-origin serving.
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m app.setup_local
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+~~~
 
-Linux/macOS: use `python -m venv backend/.venv`, `backend/.venv/bin/pip install -r backend/requirements.txt`, run `python -m app.setup_local` from backend with the venv active, then `npm ci && npm run build` in frontend. Launch Uvicorn from backend using the venv.
+In another terminal at the repository root:
+
+~~~bash
+cd frontend
+npm ci
+npm run dev
+~~~
+
+Open http://127.0.0.1:5173. If using the single-origin build, run npm run build in frontend and open port 8000 instead.
+
+## Project layout
+
+~~~text
+AI-CV-Analyzer-and-Resource-Recruitment/
+  backend/
+    app/          FastAPI routes, authentication, AI scheduler and worker
+    tests/        Backend and MySQL integration tests
+    .env.example  Configuration template
+    requirements.txt
+  database/
+    CV_Mapping_Database_Setup.sql
+  frontend/
+    src/          React UI and API client
+  .github/workflows/ci.yml
+  setup.ps1
+  start.ps1
+~~~
 
 ## Workflow
 
@@ -64,11 +263,13 @@ Linux/macOS: use `python -m venv backend/.venv`, `backend/.venv/bin/pip install 
 - No API secrets, user password, real data, or example owner credentials are tracked in Git. Data-specific validation is necessary before deployment.
 
 ## Verification
+
+From the repository root, run the backend unit tests with:
 ```powershell
 cd backend
 .\.venv\Scripts\python.exe -m pip install pytest
 .\.venv\Scripts\python.exe -m pytest -q
 ```
-The test suite covers document parsing, structured evidence validation, credentials/cooldown selection, response error handling, field types, session tokens and Excel exports. In a disposable MySQL database, opt into the integration test with `RUN_MYSQL_TESTS=1`; never run the test against a production or populated database. The test uses a mocked Gemini response and the real schema.
+The test suite covers document parsing, structured evidence validation, credentials/cooldown selection, response error handling, field types, session tokens and Excel exports. The GitHub Actions workflow also imports the schema into a disposable MySQL 8.4 database, runs the opt-in integration test with mocked Gemini, builds the React UI, and publishes the frontend artifact on successful main-branch pushes. To reproduce integration testing locally, use a disposable database named `cv_mapping_test_*`, set its connection environment variables, run `python tests/import_test_schema.py` from backend, and set `RUN_MYSQL_TESTS=1` before running pytest. Never run integration tests against an existing candidate database. Automated tests do not verify a live Gemini service or the target machine's application-control policy.
 
 API docs: http://127.0.0.1:8000/docs. Health endpoint: /api/health.
