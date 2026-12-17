@@ -117,3 +117,16 @@ def test_api_contract():
     p=app.openapi()["paths"]
     for x in ["/api/positions","/api/batches","/api/batches/{bid}/positions/{vid}/results","/api/mappings/{mid}/review","/api/batches/{bid}/export"]:
         assert x in p
+
+def test_sql_helpers_accept_bind_names_matching_arguments():
+    # Bind placeholders must never collide with the connection/query parameters.
+    from sqlalchemy import create_engine
+    from app.db import run, rows, one, insert
+    engine_test = create_engine("sqlite:///:memory:")
+    with engine_test.begin() as conn:
+        run(conn, "CREATE TABLE sample (id INTEGER PRIMARY KEY, val TEXT)")
+        ident = insert(conn, "INSERT INTO sample(val) VALUES (:c)", c="candidate")
+        run(conn, "UPDATE sample SET val=:sql WHERE id=:c", sql="updated", c=ident)
+        assert one(conn, "SELECT val FROM sample WHERE id=:c", c=ident) == {"val": "updated"}
+        assert rows(conn, "SELECT :c AS c, :sql AS sql, :p AS p, :params AS params", c=1, sql=2, p=3, params=4) == [{"c": 1, "sql": 2, "p": 3, "params": 4}]
+    engine_test.dispose()

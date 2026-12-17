@@ -17,17 +17,17 @@ def set_utc(dbapi_conn, _):
     with dbapi_conn.cursor() as cur:
         cur.execute("SET time_zone = '+00:00'")
 
-def run(c, sql, **params):
+def run(c, sql, /, **params):
     return c.execute(text(sql), params)
 
-def rows(c, sql, **p):
+def rows(c, sql, /, **p):
     return [dict(r) for r in run(c, sql, **p).mappings().all()]
 
-def one(c, sql, **p):
+def one(c, sql, /, **p):
     r = run(c, sql, **p).mappings().first()
     return dict(r) if r else None
 
-def insert(c, sql, **p):
+def insert(c, sql, /, **p):
     return int(run(c, sql, **p).lastrowid)
 
 def dump(v):
