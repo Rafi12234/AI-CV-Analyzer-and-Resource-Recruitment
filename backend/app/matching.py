@@ -51,7 +51,7 @@ def choose_position(assessments):
         return reviewed[0]["mapping_id"], "Owner-confirmed position."
     if len(reviewed) > 1:
         return None, "Multiple prior owner selections; resolve them before assigning a position."
-    possible = [a for a in assessments if a.get("review_status") != "not_selected" and eligibility(a)]
+    possible = [a for a in assessments if eligibility(a)]
     if not possible:
         if any(a.get("evidence_count") for a in assessments):
             return None, "Some relevant evidence exists, but all required criteria are not documented."
@@ -60,4 +60,6 @@ def choose_position(assessments):
     winners = [a for a in possible if preference_score(a) == best]
     if len(winners) != 1:
         return None, "Multiple positions have equally supported requirements; review before assigning."
+    if winners[0].get("review_status") == "not_selected":
+        return None, "Owner removed the automatic match; review before assigning another position."
     return winners[0]["mapping_id"], "Required criteria documented; strongest supported position."

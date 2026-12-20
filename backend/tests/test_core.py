@@ -138,6 +138,7 @@ def test_single_best_position_and_unmatched():
     assert choose_position([dict(weak,review_status="confirmed"),strong])[0]==1
     assert choose_position([dict(weak,review_status="confirmed"),dict(strong,review_status="corrected")])[0] is None
     assert choose_position([dict(strong,review_status="not_selected")])[0] is None
+    assert choose_position([dict(strong,review_status="not_selected"),weak])[0] is None
 
 def test_worker_only_suggests_supported_best_position():
     specs=[{"version_id":i,"fields":[],"criteria":[{"id":i*10,"is_essential":True},{"id":i*10+1,"is_essential":False}]} for i in (1,2,3)]
