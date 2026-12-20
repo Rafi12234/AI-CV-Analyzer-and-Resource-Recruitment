@@ -247,10 +247,19 @@ AI-CV-Analyzer-and-Resource-Recruitment/
 ## Workflow
 
 1. **Positions**: create a job's requirements and custom output fields. The initial editable field suggestions include name, phone, email, education, experience and skills. Add or remove fields without changing the database schema. Editing a position publishes a new version.
-2. **Upload CVs**: select positions, upload up to 500 PDF/DOCX files, choose document classification and affirm authorization. The file hash prevents duplicate work within the batch.
-3. **Processing & results**: worker automatically claims persisted jobs, extracts local text (optional Tesseract OCR for scans), requests structured Gemini evidence for selected positions, validates fields and source quotes, and saves all position comparisons.
-4. **Review**: review all CVs, including unclear or unassessed ones. Review each field/criterion with document evidence and correct information. The system does not automatically hire, reject, or conceal applicants.
-5. **Excel**: download the selected position or entire batch with dynamic columns. Choose whether to include pending reviews. A full export including pending data also has an all-uploaded-CVs sheet.
+2. **Upload CVs**: active positions are selected by default (up to 30); choose the needed positions, upload up to 500 PDF/DOCX files, choose document classification and affirm authorization. The file hash prevents duplicate work within the batch.
+3. **Processing & results**: the worker extracts CV text (optional Tesseract OCR for scans), requests structured job-related evidence for every selected position and validates the outputs. The application recommends **at most one position per completed CV** when the documented criteria support a unique best match. Comparisons are retained internally for review, not presented as mapped candidates.
+4. **Review**: position tabs show only the selected CVs. All CVs, Unmatched CVs and Failed CVs are separate views. Owners/reviewers can open document-level comparison evidence, correct fields and explicitly confirm one position. No match or processing failure is not a hiring rejection.
+5. **Excel**: download the selected position or entire batch with dynamic columns; each CV can appear in at most one position sheet. Include pending exports the AI recommendations too; without it only confirmed/corrected assignments appear. Full exports including pending data include All uploaded CVs, Unmatched CVs and Failed CVs sheets.
+
+## Single-position matching rules
+
+- All essential criteria must be documented. Preferred criteria are not mandatory; verified preferred evidence distinguishes multiple eligible positions.
+- If no criteria are marked essential, all configured criteria are required for an automatic recommendation. Positions with no criteria require human review.
+- The unique candidate-to-position recommendation is based on required evidence plus preferred-criterion coverage and count. If two positions remain tied, leave the CV unmatched for review instead of forcing a choice.
+- A confirmed/corrected owner/reviewer selection takes priority over the AI recommendation. Another position cannot be confirmed for the same CV in the same batch until the prior selection is removed.
+- The existing candidate_mappings table retains position **assessment records** for audit, including unselected comparisons. The application computes the actual assignment from verified criteria and review status. No database migration, table reset, or destruction of existing batch history is needed. Previously analyzed batches are reclassified by the new assignment logic when viewed. Re-upload if you need fresh Gemini extraction with the new prompt.
+- Unmatched means there is no uniquely supported position; failed CVs are not classified as unmatched. An owner should review uncertain or incomplete documentation instead of treating missing evidence as rejection.
 
 ## Data and scheduling
 

@@ -93,10 +93,18 @@ def extract_text(doc):
 
 EMAIL_RE=re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 PHONE_RE=re.compile(r"(?<!\w)(?:\+?\d[\d() .-]{7,}\d)(?!\w)")
+def is_year_range(value):
+    return bool(re.fullmatch(r"(?:19|20)\d{2}\s*-\s*(?:19|20)\d{2}",value.strip()))
+
+def is_phone_candidate(value):
+    # Eight-digit year ranges (e.g. 2022 - 2026) are not phone numbers.
+    # Keep these dates intact for experience and education evidence.
+    return 9<=len(re.sub(r"\D","",value))<=16 and not is_year_range(value)
+
 def local_contacts(text):
     email=EMAIL_RE.search(text)
     phones=PHONE_RE.findall(text)
-    phone=next((p for p in phones if 9<=len(re.sub(r"\D","",p))<=16),None)
+    phone=next((p for p in phones if is_phone_candidate(p)),None)
     name=None
     for line in text.splitlines()[:12]:
         line=line.strip()
@@ -110,5 +118,5 @@ def redact_contacts(text, contacts):
     if contacts.get("full_name"):
         text=re.sub(re.escape(contacts["full_name"]), "[NAME]",text, flags=re.I)
     text=EMAIL_RE.sub("[EMAIL]",text)
-    text=PHONE_RE.sub("[PHONE]",text)
+    text=PHONE_RE.sub(lambda match:match.group() if is_year_range(match.group()) else "[PHONE]",text)
     return text

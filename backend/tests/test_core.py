@@ -39,6 +39,8 @@ def test_redaction():
     assert c["email"]=="test@example.com"
     redacted=documents.redact_contacts(raw,c)
     assert "test@example.com" not in redacted and "+8801712345678" not in redacted and "Test Candidate" not in redacted
+    dated="Name: Test Candidate\nBSc in Engineering | 2022 - 2026\n+8801712345678"
+    assert "2022 - 2026" in documents.redact_contacts(dated,documents.local_contacts(dated))
 
 def spec():
     return [{"version_id":1,"fields":[{"id":5,"data_type":"text","profile_source_key":None,"is_contact_or_private":False},{"id":6,"data_type":"email","profile_source_key":"email","is_contact_or_private":True}],
@@ -115,8 +117,40 @@ def test_auth():
 
 def test_api_contract():
     p=app.openapi()["paths"]
-    for x in ["/api/positions","/api/batches","/api/batches/{bid}/positions/{vid}/results","/api/mappings/{mid}/review","/api/batches/{bid}/export"]:
+    for x in ["/api/positions","/api/batches","/api/batches/{bid}/positions/{vid}/results","/api/batches/{bid}/documents/{did}/assessments","/api/mappings/{mid}/review","/api/batches/{bid}/export"]:
         assert x in p
+
+def test_single_best_position_and_unmatched():
+    from app.matching import evidence_counts,choose_position
+    def a(mid,essential,optional,status="pending"):
+        return {"mapping_id":mid,"review_status":status,**evidence_counts(
+            [{"is_essential":True,"status":x} for x in essential]+
+            [{"is_essential":False,"status":x} for x in optional])}
+    weak=a(1,["documented"],["not_mentioned"])
+    strong=a(2,["documented"],["documented"])
+    irrelevant=a(3,["not_mentioned"],["documented"])
+    assert choose_position([weak,strong,irrelevant])[0]==2
+    assert choose_position([weak,irrelevant])[0]==1 # optional evidence is not mandatory
+    assert choose_position([irrelevant])[0] is None
+    assert choose_position([weak,a(4,["documented"],["not_mentioned"])])[0] is None # tie
+    assert choose_position([a(5,[],[])])[0] is None # no criteria
+    assert choose_position([a(6,["partially_documented"],["documented"])])[0] is None
+    assert choose_position([dict(weak,review_status="confirmed"),strong])[0]==1
+    assert choose_position([dict(weak,review_status="confirmed"),dict(strong,review_status="corrected")])[0] is None
+    assert choose_position([dict(strong,review_status="not_selected")])[0] is None
+
+def test_worker_only_suggests_supported_best_position():
+    specs=[{"version_id":i,"fields":[],"criteria":[{"id":i*10,"is_essential":True},{"id":i*10+1,"is_essential":False}]} for i in (1,2,3)]
+    r={"positions":[{"position_version_id":i,"fields":[],"criteria":[
+        {"criterion_id":i*10,"status":"documented" if i<3 else "not_mentioned","quote":"Python" if i<3 else ""},
+        {"criterion_id":i*10+1,"status":"documented" if i==2 else "not_mentioned","quote":"FastAPI" if i==2 else ""}
+    ]} for i in (1,2,3)]}
+    cleaned=clean_analysis(r,specs,"Python and FastAPI",{})
+    assert [a["version"] for a in cleaned if a["suggestion"]=="suggested"]==[2]
+    for p in r["positions"]:
+        for k in p["criteria"]:
+            k["status"]="not_mentioned";k["quote"]=""
+    assert not any(a["suggestion"]=="suggested" for a in clean_analysis(r,specs,"Python and FastAPI",{}))
 
 def test_sql_helpers_accept_bind_names_matching_arguments():
     # Bind placeholders must never collide with the connection/query parameters.

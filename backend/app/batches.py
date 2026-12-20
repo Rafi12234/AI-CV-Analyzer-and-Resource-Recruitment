@@ -13,6 +13,7 @@ from .db import engine, rows, one, run, insert, dump, load
 from .documents import save_document, safe_path, DocumentError
 from .schemas import Review
 from .worker import cast_value
+from .matching import choose_position
 
 router=APIRouter(prefix="/api",tags=["mapping"])
 
@@ -76,6 +77,49 @@ def list_batches(_=Depends(current_user)):
     with engine.connect() as c:
         return rows(c,"SELECT * FROM v_batch_progress ORDER BY batch_id DESC LIMIT 200")
 
+def batch_assignments(c,bid):
+    """One selected position per completed CV; comparison rows are audit evidence."""
+    result=rows(c,"""SELECT m.id AS mapping_id,m.document_id,m.position_version_id,m.review_status,
+          pv.position_name_snapshot AS position_name,
+          COUNT(pc.id) AS criterion_count,
+          SUM(CASE WHEN pc.is_essential=1 THEN 1 ELSE 0 END) AS essential_count,
+          SUM(CASE WHEN pc.is_essential=1 AND COALESCE(e.owner_evidence_status,e.ai_evidence_status)='documented' THEN 1 ELSE 0 END) AS essential_documented,
+          SUM(CASE WHEN pc.is_essential=0 THEN 1 ELSE 0 END) AS optional_count,
+          SUM(CASE WHEN pc.is_essential=0 AND COALESCE(e.owner_evidence_status,e.ai_evidence_status)='documented' THEN 1 ELSE 0 END) AS optional_documented,
+          SUM(CASE WHEN COALESCE(e.owner_evidence_status,e.ai_evidence_status)='documented' THEN 1 ELSE 0 END) AS evidence_count
+          FROM candidate_mappings m
+          JOIN cv_jobs j ON j.batch_id=m.batch_id AND j.document_id=m.document_id AND j.job_status='completed'
+          JOIN position_versions pv ON pv.id=m.position_version_id
+          LEFT JOIN position_criteria pc ON pc.position_version_id=m.position_version_id
+          LEFT JOIN mapping_criterion_evidence e ON e.mapping_id=m.id AND e.criterion_id=pc.id
+          WHERE m.batch_id=:b
+          GROUP BY m.id,m.document_id,m.position_version_id,m.review_status,pv.position_name_snapshot""",b=bid)
+    grouped={}
+    for r in result:grouped.setdefault(r["document_id"],[]).append(r)
+    assignments={}
+    for did,assessments in grouped.items():
+        winner,reason=choose_position(assessments)
+        assignments[did]={"winner":next((a for a in assessments if a["mapping_id"]==winner),None),
+                          "reason":reason,"assessment_count":len(assessments)}
+    return assignments
+
+def documents_with_assignments(c,bid,assignments):
+    documents=rows(c,"""SELECT v.*,j.attempt_count,j.max_attempts,j.next_attempt_at
+         FROM v_batch_document_review v LEFT JOIN cv_jobs j ON j.id=v.job_id WHERE v.batch_id=:b ORDER BY v.document_id""",b=bid)
+    for d in documents:
+        a=assignments.get(d["document_id"],{})
+        winner=a.get("winner")
+        status=d["job_status"]
+        d["assessment_count"]=a.get("assessment_count",0)
+        d["mapping_count"]=int(winner is not None)
+        d["suggested_count"]=int(winner is not None and winner["review_status"]=="pending")
+        d["pending_review_count"]=d["suggested_count"]
+        d["assigned_position"]=winner["position_name"] if winner else None
+        d["assigned_position_version_id"]=winner["position_version_id"] if winner else None
+        d["assignment_status"]="matched" if winner else "unmatched" if status=="completed" else "failed" if status=="failed" else "unassessed"
+        d["assignment_reason"]=a.get("reason","No supported position." if status=="completed" else None)
+    return documents
+
 @router.get("/batches/{bid}")
 def batch_detail(bid:int,_=Depends(current_user)):
     with engine.connect() as c:
@@ -83,8 +127,12 @@ def batch_detail(bid:int,_=Depends(current_user)):
         if not b:raise HTTPException(404,"Batch not found.")
         b["positions"]=rows(c,"""SELECT p.position_version_id AS version_id,pv.position_name_snapshot AS position_name
              FROM batch_positions p JOIN position_versions pv ON pv.id=p.position_version_id WHERE p.batch_id=:b""",b=bid)
-        b["documents"]=rows(c,"""SELECT v.*,j.attempt_count,j.max_attempts,j.next_attempt_at
-             FROM v_batch_document_review v LEFT JOIN cv_jobs j ON j.id=v.job_id WHERE v.batch_id=:b ORDER BY v.document_id""",b=bid)
+        assignments=batch_assignments(c,bid)
+        b["documents"]=documents_with_assignments(c,bid,assignments)
+        b["matched_count"]=sum(d["assignment_status"]=="matched" for d in b["documents"])
+        b["unmatched_count"]=sum(d["assignment_status"]=="unmatched" for d in b["documents"])
+        for p in b["positions"]:
+            p["matched_count"]=sum(d["assigned_position_version_id"]==p["version_id"] for d in b["documents"])
         return b
 
 @router.post("/batches/{bid}/retry")
@@ -97,19 +145,31 @@ def retry_batch(bid:int,user=Depends(owner)):
         if n:run(c,"UPDATE batches SET batch_status='queued',finished_at=NULL WHERE id=:b",b=bid)
         return {"requeued":n}
 
-def position_results(c,bid,vid):
+def position_results(c,bid,vid,assignments=None,document_id=None):
+    if assignments is None:assignments=batch_assignments(c,bid)
     fields=rows(c,"SELECT id,field_key,field_label,data_type,display_order FROM position_fields WHERE position_version_id=:v ORDER BY display_order,id",v=vid)
     criteria=rows(c,"SELECT id,criterion_label,requirement_text FROM position_criteria WHERE position_version_id=:v ORDER BY display_order,id",v=vid)
     candidates=rows(c,"""SELECT m.*,cc.full_name AS candidate_name,cm.review_notes FROM v_position_mapping_results m
           JOIN candidate_mappings cm ON cm.id=m.mapping_id
           LEFT JOIN candidate_contacts cc ON cc.candidate_id=m.candidate_id
-          WHERE m.batch_id=:b AND m.position_version_id=:v ORDER BY m.document_id""",b=bid,v=vid)
+          WHERE m.batch_id=:b AND m.position_version_id=:v AND (:d IS NULL OR m.document_id=:d)
+          ORDER BY m.document_id""",b=bid,v=vid,d=document_id)
+    for x in candidates:
+        a=assignments.get(x["document_id"],{})
+        winner=a.get("winner")
+        x["is_assigned"]=bool(winner and winner["mapping_id"]==x["mapping_id"])
+        x["assignment_reason"]=a.get("reason")
+        if x["is_assigned"] and x["review_status"]=="pending":x["ai_suggestion"]="suggested"
+        elif not x["is_assigned"] and x["ai_suggestion"]=="suggested":x["ai_suggestion"]="unclear"
+    # A position's candidate table contains genuine single-position assignments only.
+    # The document-level evidence endpoint can still present the underlying comparisons.
+    if document_id is None:candidates=[x for x in candidates if x["is_assigned"]]
     byid={x["mapping_id"]:x for x in candidates}
     for x in candidates:x["values"]={};x["criteria"]=[]
-    for r in rows(c,"SELECT f.*,mv.ai_value AS original_ai_value FROM v_position_field_values f LEFT JOIN mapping_values mv ON mv.mapping_id=f.mapping_id AND mv.field_id=f.field_id WHERE f.batch_id=:b AND f.position_version_id=:v",b=bid,v=vid):
+    for r in rows(c,"SELECT f.*,mv.ai_value AS original_ai_value FROM v_position_field_values f LEFT JOIN mapping_values mv ON mv.mapping_id=f.mapping_id AND mv.field_id=f.field_id WHERE f.batch_id=:b AND f.position_version_id=:v AND (:d IS NULL OR f.document_id=:d)",b=bid,v=vid,d=document_id):
         r["effective_value"]=load(r["effective_value"]);r["original_ai_value"]=load(r["original_ai_value"]);r["evidence_json"]=load(r["evidence_json"])
         if r["mapping_id"] in byid:byid[r["mapping_id"]]["values"][str(r["field_id"])]=r
-    for r in rows(c,"SELECT * FROM v_position_criterion_evidence WHERE batch_id=:b AND position_version_id=:v ORDER BY display_order,criterion_id",b=bid,v=vid):
+    for r in rows(c,"SELECT * FROM v_position_criterion_evidence WHERE batch_id=:b AND position_version_id=:v AND (:d IS NULL OR document_id=:d) ORDER BY display_order,criterion_id",b=bid,v=vid,d=document_id):
         r["evidence_json"]=load(r["evidence_json"])
         if r["mapping_id"] in byid:byid[r["mapping_id"]]["criteria"].append(r)
     return {"fields":fields,"criteria":criteria,"candidates":candidates}
@@ -121,12 +181,37 @@ def results(bid:int,vid:int,_=Depends(current_user)):
             raise HTTPException(404,"Position not in batch.")
         return position_results(c,bid,vid)
 
+@router.get("/batches/{bid}/documents/{did}/assessments")
+def document_assessments(bid:int,did:int,_=Depends(current_user)):
+    with engine.connect() as c:
+        if not one(c,"SELECT batch_id FROM batch_documents WHERE batch_id=:b AND document_id=:d",b=bid,d=did):
+            raise HTTPException(404,"Document not in batch.")
+        assignments=batch_assignments(c,bid)
+        versions=rows(c,"""SELECT bp.position_version_id AS version_id,pv.position_name_snapshot AS position_name
+          FROM batch_positions bp JOIN position_versions pv ON pv.id=bp.position_version_id WHERE bp.batch_id=:b
+          ORDER BY bp.position_version_id""",b=bid)
+        assessments=[]
+        for v in versions:
+            r=position_results(c,bid,v["version_id"],assignments,did)
+            if r["candidates"]:assessments.append({"position_name":v["position_name"],"fields":r["fields"],"candidate":r["candidates"][0]})
+        return {"assessments":assessments}
+
 @router.put("/mappings/{mid}/review")
 def review(mid:int,spec:Review,user=Depends(editor)):
     with engine.begin() as c:
+        target=one(c,"SELECT batch_id,document_id FROM candidate_mappings WHERE id=:id",id=mid)
+        if not target:raise HTTPException(404,"Assessment not found.")
+        # Serialize review decisions by CV, not just by position.
+        one(c,"SELECT document_id FROM batch_documents WHERE batch_id=:b AND document_id=:d FOR UPDATE",
+            b=target["batch_id"],d=target["document_id"])
         m=one(c,"SELECT * FROM candidate_mappings WHERE id=:id FOR UPDATE",id=mid)
         if not m:raise HTTPException(404,"Mapping not found.")
         if m["row_version"]!=spec.row_version:raise HTTPException(409,"Result changed. Refresh before reviewing.")
+        if spec.review_status in {"confirmed","corrected"}:
+            if one(c,"""SELECT id FROM candidate_mappings WHERE batch_id=:b AND document_id=:d AND id<>:id
+                      AND review_status IN ('confirmed','corrected') LIMIT 1 FOR UPDATE""",
+                   b=m["batch_id"],d=m["document_id"],id=mid):
+                raise HTTPException(409,"This CV already has an owner-confirmed position. Remove that selection before confirming another.")
         seen=set()
         for val in spec.values:
             if val.field_id in seen:raise HTTPException(400,"Duplicate field override.")
@@ -173,9 +258,15 @@ def make_book(position_data,unmapped=None):
             sheet.append([xcell(m["original_filename"]),m["review_status"],m["ai_suggestion"]]+[
                 xcell(m["values"].get(str(f["id"]),{}).get("effective_value")) for f in fields])
     if unmapped is not None:
-        sheet=wb.create_sheet("All uploaded CVs")
-        sheet.append(["CV file","Processing status","Mappings","Pending review"])
-        for d in unmapped:sheet.append([xcell(d["upload_filename"]),d["job_status"] or "not queued",d["mapping_count"],d["pending_review_count"]])
+        def document_sheet(title,documents):
+            sheet=wb.create_sheet(title)
+            sheet.append(["CV file","Processing status","Assignment status","Assigned position","Reason","Mappings"])
+            for d in documents:
+                sheet.append([xcell(d["upload_filename"]),d["job_status"] or "not queued",d.get("assignment_status"),
+                              xcell(d.get("assigned_position")),xcell(d.get("assignment_reason") or d.get("last_error_summary")),d["mapping_count"]])
+        document_sheet("All uploaded CVs",unmapped)
+        document_sheet("Unmatched CVs",[d for d in unmapped if d.get("assignment_status")=="unmatched"])
+        document_sheet("Failed CVs",[d for d in unmapped if d.get("assignment_status")=="failed"])
     if not wb.worksheets:wb.create_sheet("Results").append(["No reviewed results"])
     for sheet in wb:
         sheet.freeze_panes="A2";sheet.auto_filter.ref=sheet.dimensions
@@ -193,11 +284,12 @@ def export(bid:int,position_version_id:int|None=None,include_pending:bool=False,
         if position_version_id is not None:ps=[p for p in ps if p["vid"]==position_version_id]
         if not ps:raise HTTPException(404,"Position not in batch.")
         data=[];count=0
+        assignments=batch_assignments(c,bid)
         for p in ps:
-            r=position_results(c,bid,p["vid"])
-            if not include_pending:r["candidates"]=[m for m in r["candidates"] if m["review_status"] in {"confirmed","corrected","not_selected"}]
+            r=position_results(c,bid,p["vid"],assignments)
+            if not include_pending:r["candidates"]=[m for m in r["candidates"] if m["review_status"] in {"confirmed","corrected"}]
             count+=len(r["candidates"]);data.append((p["name"],r))
-        unmapped=rows(c,"SELECT * FROM v_batch_document_review WHERE batch_id=:b ORDER BY document_id",b=bid) if include_pending and position_version_id is None else None
+        unmapped=documents_with_assignments(c,bid,assignments) if include_pending and position_version_id is None else None
         book=make_book(data,unmapped)
         fname=f"CV_mapping_batch_{bid}.xlsx"
         run(c,"""INSERT INTO exports(batch_id,position_version_id,requested_by,export_scope,review_filter,export_status,file_name,total_rows,completed_at)

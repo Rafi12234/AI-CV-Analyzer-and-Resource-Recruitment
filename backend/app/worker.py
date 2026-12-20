@@ -14,6 +14,7 @@ from .db import engine, one, rows, run, insert, dump, load
 from .documents import extract_text, local_contacts, redact_contacts, DocumentError
 from .positions import detail
 from . import ai
+from .matching import evidence_counts, choose_position
 
 logger=logging.getLogger("cv.worker")
 
@@ -138,10 +139,15 @@ def clean_analysis(result, specs, text, contacts):
             if status not in {"documented","partially_documented","not_mentioned","unclear","conflicting"}: status="unclear"
             if status in {"documented","partially_documented","conflicting"} and not supported_quote(quote,text): status="unclear";quote=""
             if not supported_quote(quote,text):quote=""
-            out_criteria.append({"id":k["id"],"status":status,"quote":quote})
+            out_criteria.append({"id":k["id"],"status":status,"quote":quote,"is_essential":bool(k.get("is_essential"))})
         states=[k["status"] for k in out_criteria]
-        suggestion="suggested" if states and all(x=="documented" for x in states) else "unclear" if not states or any(x!="not_mentioned" for x in states) else "no_documented_match"
+        suggestion="unclear" if not states or any(x!="not_mentioned" for x in states) else "no_documented_match"
         cleaned.append({"version":spec["version_id"],"fields":out_fields,"criteria":out_criteria,"suggestion":suggestion})
+    winner, reason = choose_position([{"mapping_id":a["version"], **evidence_counts(a["criteria"])} for a in cleaned])
+    for a in cleaned:
+        if a["version"] == winner:
+            a["suggestion"] = "suggested"
+        a["summary"] = reason if winner is None or a["version"] == winner else "Another position has stronger documented evidence."
     return cleaned
 
 def process(job):
@@ -160,7 +166,7 @@ def process(job):
     prompt_specs=[{"position_version_id":p["version_id"],"position_name":p["position_name"],"description":p["job_description"],
        "fields":[{"field_id":f["id"],"field_label":f["field_label"],"data_type":f["data_type"],"instruction":f["extraction_instruction"]}
                  for f in p["fields"] if not f["is_contact_or_private"] and not f["profile_source_key"]],
-       "criteria":[{"criterion_id":k["id"],"requirement":k["requirement_text"]} for k in p["criteria"]]} for p in specs]
+       "criteria":[{"criterion_id":k["id"],"requirement":k["requirement_text"],"is_essential":bool(k["is_essential"])} for k in p["criteria"]]} for p in specs]
     heartbeat(job,"ai_analysis")
     result=ai.call(job,redacted,prompt_specs)
     try: cleaned=clean_analysis(result,specs,redacted,contacts)
@@ -179,8 +185,8 @@ def process(job):
         ex=current["id"] if current else insert(c,"""INSERT INTO cv_extractions(document_id,extraction_version_key,parser_version,prompt_version,extracted_text)
                 VALUES(:d,'local-parser-v1','local-parser-v1','local',:raw)""",d=doc["id"],raw=raw)
         for a in cleaned:
-            m=insert(c,"""INSERT INTO candidate_mappings(batch_id,document_id,position_version_id,extraction_id,ai_suggestion,model_name,prompt_version)
-                 VALUES(:b,:d,:v,:e,:s,:model,'criteria-v1')""",b=job["batch_id"],d=doc["id"],v=a["version"],e=ex,s=a["suggestion"],model=s.model)
+            m=insert(c,"""INSERT INTO candidate_mappings(batch_id,document_id,position_version_id,extraction_id,ai_suggestion,ai_summary,model_name,prompt_version)
+                 VALUES(:b,:d,:v,:e,:s,:summary,:model,'criteria-v2-single-match')""",b=job["batch_id"],d=doc["id"],v=a["version"],e=ex,s=a["suggestion"],summary=a["summary"],model=s.model)
             for f in a["fields"]:
                 run(c,"""INSERT INTO mapping_values(mapping_id,position_version_id,field_id,ai_value,extraction_status,evidence_json)
                      VALUES(:m,:v,:f,:value,:status,:e)""",m=m,v=a["version"],f=f["id"],value=dump(f["value"]),status=f["status"],e=dump({"quote":f["quote"]}) if f["quote"] else None)
