@@ -18,26 +18,27 @@ from .matching import choose_position
 router=APIRouter(prefix="/api",tags=["mapping"])
 
 @router.post("/batches",status_code=201)
-def create_batch(files:list[UploadFile]=File(...),position_version_ids:str=Form(...),
-                 batch_name:str=Form("CV upload"),data_classification:str=Form("real_candidate"),
-                 confirmed:bool=Form(False),user=Depends(owner)):
+def create_batch(files:list[UploadFile]=File(...),batch_name:str=Form("CV upload"),
+                 data_classification:str|None=Form(None),user=Depends(owner)):
+    """Snapshot EVERY active, published position at batch creation.
+
+    Legacy clients may still send a position selection; it has no effect.
+    Classification is determined by the configured deployment mode.
+    """
     if not 1<=len(files)<=s.max_files: raise HTTPException(400,f"Upload 1 to {s.max_files} CVs.")
     if not batch_name.strip() or len(batch_name)>200: raise HTTPException(400,"Enter a valid batch name.")
-    if data_classification not in {"synthetic","anonymized","real_candidate"} or not confirmed:
-        raise HTTPException(400,"Confirm data classification and authorization.")
+    if data_classification not in {None,"synthetic","anonymized","real_candidate"}:
+        raise HTTPException(400,"Invalid legacy data classification.")
     if data_classification=="real_candidate" and not s.real_allowed:
-        raise HTTPException(400,"Real CV data requires an approved paid Gemini service. Use synthetic/anonymized non-confidential test CVs in free mode.")
-    try:
-        versions=json.loads(position_version_ids)
-        if not isinstance(versions,list) or not 1<=len(versions)<=30 or any(type(v) is not int or v<=0 for v in versions) or len(set(versions))!=len(versions):raise ValueError()
-    except (ValueError,TypeError): raise HTTPException(400,"Choose valid positions.")
-    selected=[]
+        raise HTTPException(400,"Real CV data requires approved paid processing.")
+    if s.tier=="paid_approved" and not s.real_allowed:
+        raise HTTPException(400,"Approve real CV processing in the backend configuration first.")
+    # Test-mode uploads have a test classification; production is always real.
+    classification="real_candidate" if s.real_allowed else "synthetic"
     with engine.connect() as c:
-        for vid in versions:
-            p=one(c,"""SELECT pv.id,pv.position_id FROM position_versions pv JOIN positions p ON p.id=pv.position_id
-              WHERE pv.id=:v AND pv.version_status='published' AND p.position_status='active'""",v=vid)
-            if not p:raise HTTPException(409,"Position version changed. Reload positions.")
-            selected.append(p)
+        if not one(c,"""SELECT pv.id FROM position_versions pv JOIN positions p ON p.id=pv.position_id
+          WHERE pv.version_status='published' AND p.position_status='active' LIMIT 1"""):
+            raise HTTPException(400,"Create at least one active position before uploading CVs.")
     saved=[]; bad=[]; seen=set()
     for f in files:
         try:
@@ -47,11 +48,12 @@ def create_batch(files:list[UploadFile]=File(...),position_version_ids:str=Form(
         except DocumentError as e:bad.append({"filename":f.filename,"reason":str(e)})
     if not saved:raise HTTPException(400,{"message":"No valid documents.","rejected":bad})
     with engine.begin() as c:
-        # Freeze version choices; check again to avoid stale upload selection.
-        for p in selected:
-            if not one(c,"""SELECT pv.id FROM position_versions pv JOIN positions pos ON pos.id=pv.position_id
-                WHERE pv.id=:v AND pv.version_status='published' AND pos.position_status='active' FOR UPDATE""",v=p["id"]):
-                raise HTTPException(409,"A position changed during upload; refresh and retry.")
+        # The version snapshot is authoritative, not the frontend list.
+        selected=rows(c,"""SELECT pv.id,pv.position_id FROM position_versions pv
+            JOIN positions p ON p.id=pv.position_id
+            WHERE pv.version_status='published' AND p.position_status='active'
+            ORDER BY pv.id FOR UPDATE""")
+        if not selected:raise HTTPException(409,"No active positions remain. Create a position and retry.")
         bid=insert(c,"INSERT INTO batches(batch_ref,batch_name,created_by,batch_status) VALUES(:ref,:n,:u,'queued')",
                    ref=str(uuid.uuid4()),n=batch_name.strip(),u=user["id"])
         for p in selected:
@@ -62,15 +64,15 @@ def create_batch(files:list[UploadFile]=File(...),position_version_ids:str=Form(
             # Use a bound non-reserved parameter name.
             run(c,"""INSERT INTO cv_documents(uploaded_by,original_filename,storage_key,mime_type,file_size_bytes,
                sha256_hex,data_classification) VALUES(:u,:n,:k,:mime,:size,:sha,:classification)
-               ON DUPLICATE KEY UPDATE id=id""",u=user["id"],n=d["name"],k=d["key"],mime=d["mime"],size=d["size"],sha=d["sha"],classification=data_classification)
+               ON DUPLICATE KEY UPDATE id=id""",u=user["id"],n=d["name"],k=d["key"],mime=d["mime"],size=d["size"],sha=d["sha"],classification=classification)
             existing=one(c,"SELECT id,data_classification,document_status FROM cv_documents WHERE sha256_hex=:sha FOR UPDATE",sha=d["sha"])
-            if existing["data_classification"]!=data_classification or existing["document_status"]=="archived":
+            if (existing["data_classification"]=="real_candidate")!=(classification=="real_candidate") or existing["document_status"]=="archived":
                 bad.append({"filename":d["name"],"reason":"Existing document classification differs or document is archived."});continue
             run(c,"INSERT INTO batch_documents(batch_id,document_id,upload_filename) VALUES(:b,:d,:n)",b=bid,d=existing["id"],n=d["name"])
             run(c,"INSERT INTO cv_jobs(batch_id,document_id,max_attempts) VALUES(:b,:d,:a)",b=bid,d=existing["id"],a=s.attempts)
             count+=1
         if not count:raise HTTPException(400,{"message":"No accepted files.","rejected":bad})
-    return {"batch_id":bid,"accepted":count,"rejected":bad}
+    return {"batch_id":bid,"accepted":count,"rejected":bad,"position_count":len(selected)}
 
 @router.get("/batches")
 def list_batches(_=Depends(current_user)):
@@ -152,6 +154,7 @@ def position_results(c,bid,vid,assignments=None,document_id=None):
     candidates=rows(c,"""SELECT m.*,cc.full_name AS candidate_name,cm.review_notes FROM v_position_mapping_results m
           JOIN candidate_mappings cm ON cm.id=m.mapping_id
           LEFT JOIN candidate_contacts cc ON cc.candidate_id=m.candidate_id
+          JOIN cv_jobs j ON j.batch_id=m.batch_id AND j.document_id=m.document_id AND j.job_status='completed'
           WHERE m.batch_id=:b AND m.position_version_id=:v AND (:d IS NULL OR m.document_id=:d)
           ORDER BY m.document_id""",b=bid,v=vid,d=document_id)
     for x in candidates:
@@ -164,6 +167,8 @@ def position_results(c,bid,vid,assignments=None,document_id=None):
     # A position's candidate table contains genuine single-position assignments only.
     # The document-level evidence endpoint can still present the underlying comparisons.
     if document_id is None:candidates=[x for x in candidates if x["is_assigned"]]
+    if not candidates:return {"fields":fields,"criteria":criteria,"candidates":[]}
+    # Sort by evidence coverage within the position, not personal attributes.
     byid={x["mapping_id"]:x for x in candidates}
     for x in candidates:x["values"]={};x["criteria"]=[]
     for r in rows(c,"SELECT f.*,mv.ai_value AS original_ai_value FROM v_position_field_values f LEFT JOIN mapping_values mv ON mv.mapping_id=f.mapping_id AND mv.field_id=f.field_id WHERE f.batch_id=:b AND f.position_version_id=:v AND (:d IS NULL OR f.document_id=:d)",b=bid,v=vid,d=document_id):
@@ -172,6 +177,7 @@ def position_results(c,bid,vid,assignments=None,document_id=None):
     for r in rows(c,"SELECT * FROM v_position_criterion_evidence WHERE batch_id=:b AND position_version_id=:v AND (:d IS NULL OR document_id=:d) ORDER BY display_order,criterion_id",b=bid,v=vid,d=document_id):
         r["evidence_json"]=load(r["evidence_json"])
         if r["mapping_id"] in byid:byid[r["mapping_id"]]["criteria"].append(r)
+    candidates.sort(key=lambda x:(-sum(k["effective_evidence_status"]=="documented" for k in x["criteria"]),x["document_id"]))
     return {"fields":fields,"criteria":criteria,"candidates":candidates}
 
 @router.get("/batches/{bid}/positions/{vid}/results")
@@ -201,6 +207,8 @@ def review(mid:int,spec:Review,user=Depends(editor)):
     with engine.begin() as c:
         target=one(c,"SELECT batch_id,document_id FROM candidate_mappings WHERE id=:id",id=mid)
         if not target:raise HTTPException(404,"Assessment not found.")
+        if not one(c,"SELECT id FROM cv_jobs WHERE batch_id=:b AND document_id=:d AND job_status='completed'",b=target["batch_id"],d=target["document_id"]):
+            raise HTTPException(409,"Review is available only after the CV finishes analysis.")
         # Serialize review decisions by CV, not just by position.
         one(c,"SELECT document_id FROM batch_documents WHERE batch_id=:b AND document_id=:d FOR UPDATE",
             b=target["batch_id"],d=target["document_id"])
@@ -276,7 +284,7 @@ def make_book(position_data,unmapped=None):
     data=io.BytesIO();wb.save(data);data.seek(0);return data
 
 @router.get("/batches/{bid}/export")
-def export(bid:int,position_version_id:int|None=None,include_pending:bool=False,user=Depends(current_user)):
+def export(bid:int,position_version_id:int|None=None,include_pending:bool=True,user=Depends(current_user)):
     with engine.begin() as c:
         if not one(c,"SELECT id FROM batches WHERE id=:b",b=bid):raise HTTPException(404,"Batch not found.")
         ps=rows(c,"""SELECT bp.position_version_id AS vid,pv.position_name_snapshot AS name FROM batch_positions bp

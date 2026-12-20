@@ -69,6 +69,8 @@ def extract_text(doc):
                     if len(text.strip())<20:
                         try: text=page.get_text(textpage=page.get_textpage_ocr(language="eng",dpi=150,full=True))
                         except Exception: pass
+                        if len(text.strip())<20 and page.get_images():
+                            raise DocumentError(f"Page {i+1} is an unreadable scan. Install Tesseract OCR and retry.")
                     if text.strip():
                         pages.append(f"[Page {i+1}]\n{text}")
                     if sum(map(len,pages))>s.max_chars: raise DocumentError("CV text exceeds configured character limit.")
@@ -100,6 +102,20 @@ def is_phone_candidate(value):
     # Eight-digit year ranges (e.g. 2022 - 2026) are not phone numbers.
     # Keep these dates intact for experience and education evidence.
     return 9<=len(re.sub(r"\D","",value))<=16 and not is_year_range(value)
+
+def contact_source(field):
+    """Recognize ordinary candidate contact columns even when the owner
+    did not manually configure a local contact source."""
+    if field.get("profile_source_key"):return field["profile_source_key"]
+    aliases={
+        "full_name":{"name","fullname","candidatename","candidatefullname","applicantname","applicantfullname"},
+        "email":{"email","emailaddress","mail","mailaddress","candidateemail","candidateemailaddress","applicantemail"},
+        "phone":{"phone","phonenumber","mobile","mobilenumber","contactnumber","contactphone","telephone","cellphone","candidatephone","applicantphone"},
+    }
+    names={re.sub(r"[^a-z0-9]","",str(field.get(key,"")).lower()) for key in ("field_key","field_label")}
+    for key,labels in aliases.items():
+        if names & labels:return key
+    return None
 
 def local_contacts(text):
     email=EMAIL_RE.search(text)

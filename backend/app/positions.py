@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from .auth import current_user, owner
 from .db import engine, rows, one, run, insert
 from .schemas import PositionSpec
+from .documents import contact_source
 
 router=APIRouter(prefix="/api/positions",tags=["positions"])
 
@@ -25,7 +26,7 @@ def write_version(c, pid, spec, user_id):
         run(c,"""INSERT INTO position_fields(position_version_id,field_key,field_label,data_type,extraction_instruction,
            profile_source_key,is_required,is_contact_or_private,display_order)
            VALUES(:v,:k,:l,:t,:i,:src,:r,:private,:o)""",v=v,k=f.field_key,l=f.field_label,t=f.data_type,
-           i=f.extraction_instruction,src=f.profile_source_key,r=f.is_required,private=f.is_contact_or_private or f.profile_source_key is not None,o=order)
+           i=f.extraction_instruction,src=contact_source(f.model_dump()),r=f.is_required,private=f.is_contact_or_private or contact_source(f.model_dump()) is not None,o=order)
     for order,k in enumerate(spec.criteria):
         run(c,"""INSERT INTO position_criteria(position_version_id,criterion_key,criterion_label,requirement_text,requirement_type,is_essential,display_order)
            VALUES(:v,:k,:l,:r,:t,:e,:o)""",v=v,k=k.criterion_key,l=k.criterion_label,r=k.requirement_text,t=k.requirement_type,e=k.is_essential,o=order)
@@ -49,6 +50,7 @@ def get_version(version_id:int,_=Depends(current_user)):
 
 @router.post("",status_code=201)
 def create_position(spec:PositionSpec,user=Depends(owner)):
+    if not spec.criteria:raise HTTPException(422,"Add at least one matching criterion.")
     with engine.begin() as c:
         pid=insert(c,"INSERT INTO positions(position_code,position_name,department,created_by) VALUES(:code,:n,:d,:u)",
                    code="POS-"+uuid4().hex[:12].upper(),n=spec.position_name,d=spec.department,u=user["id"])
@@ -57,6 +59,7 @@ def create_position(spec:PositionSpec,user=Depends(owner)):
 
 @router.put("/{pid}")
 def update_position(pid:int,spec:PositionSpec,user=Depends(owner)):
+    if not spec.criteria:raise HTTPException(422,"Add at least one matching criterion.")
     with engine.begin() as c:
         p=one(c,"SELECT id FROM positions WHERE id=:p FOR UPDATE",p=pid)
         if not p: raise HTTPException(404,"Position not found.")

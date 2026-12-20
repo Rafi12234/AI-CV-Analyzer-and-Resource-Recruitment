@@ -164,3 +164,27 @@ def test_sql_helpers_accept_bind_names_matching_arguments():
         assert one(conn, "SELECT val FROM sample WHERE id=:c", c=ident) == {"val": "updated"}
         assert rows(conn, "SELECT :c AS c, :sql AS sql, :p AS p, :params AS params", c=1, sql=2, p=3, params=4) == [{"c": 1, "sql": 2, "p": 3, "params": 4}]
     engine_test.dispose()
+
+
+def test_dynamic_contact_columns_are_local():
+    from app.worker import prompt_specs
+    specs=[{"version_id":10,"position_name":"Engineer","job_description":"","criteria":[],"fields":[
+        {"id":1,"field_label":"Candidate Name","field_key":"custom_name","data_type":"text","profile_source_key":None,"is_contact_or_private":False},
+        {"id":2,"field_label":"Email address","field_key":"field_2","data_type":"email","profile_source_key":None,"is_contact_or_private":False}
+    ]}]
+    assert prompt_specs(specs)[0]["fields"]==[]
+    result=clean_analysis({"positions":[{"position_version_id":10,"fields":[],"criteria":[]}]},specs,"CV",{"full_name":"Synthetic Test","email":"example@example.com"})
+    assert [f["value"] for f in result[0]["fields"]]==["Synthetic Test","example@example.com"]
+
+
+def test_large_catalog_partitions_without_omission_and_strict_response():
+    from app.worker import request_groups
+    specs=[{"version_id":i,"position_name":"Engineer "+str(i),"job_description":"","fields":[],
+        "criteria":[{"id":1000*i+j,"requirement_text":"Skill "+str(j),"is_essential":True} for j in range(30)]}
+        for i in range(1,106)]
+    groups=list(request_groups("A synthetic CV.",specs,"criteria",24))
+    assert all(sum(len(p["criteria"]) for p in group)<=24 for group in groups)
+    assert all(len({p["version_id"] for p in group})==len(group) for group in groups)
+    assert sorted(k["id"] for group in groups for p in group for k in p["criteria"])==sorted(k["id"] for p in specs for k in p["criteria"])
+    with pytest.raises(ValueError,match="Incomplete"):
+        clean_analysis({"positions":[{"position_version_id":1,"fields":[],"criteria":[]}]},specs[:1],"CV",{})
