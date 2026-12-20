@@ -15,3 +15,6 @@ backend/storage/
 *.xlsx
 *.log
 .DS_Store
+
+# Generated, verified proctoring assets (bundled into the frontend build)
+frontend/public/proctoring/

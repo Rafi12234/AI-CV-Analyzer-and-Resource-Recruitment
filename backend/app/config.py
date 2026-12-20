@@ -43,6 +43,13 @@ class Settings:
     max_pages: int = integer("MAX_PAGES", 50, 1, 200)
     storage: Path = Path(os.getenv("STORAGE_DIR", str(ROOT / "storage"))).resolve()
 
+    smtp_host: str = os.getenv("EXAM_SMTP_HOST", "smtp.gmail.com")
+    smtp_port: int = integer("EXAM_SMTP_PORT", 465, 1, 65535)
+    smtp_user: str = os.getenv("EXAM_SMTP_USER", "")
+    smtp_password: str = os.getenv("EXAM_SMTP_APP_PASSWORD", "").replace(" ", "")
+    exam_public_url: str = os.getenv("EXAM_PUBLIC_URL", "").rstrip("/")
+    exam_worker: bool = flag("EXAM_WORKER_ENABLED", True)
+
     @property
     def real_allowed(self):
         return self.tier == "paid_approved" and self.approved

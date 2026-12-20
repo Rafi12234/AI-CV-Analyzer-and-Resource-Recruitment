@@ -12,6 +12,7 @@ from .schemas import Login
 from .positions import router as positions
 from .batches import router as batches
 from .worker import worker_loop
+from .exams import router as exams, public as exam_access, expiry_loop
 
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -25,13 +26,18 @@ async def lifespan(app):
     if s.worker:
         worker=threading.Thread(target=worker_loop,args=(stop,),daemon=True,name="cv-worker")
         worker.start()
+    exam_thread=None
+    if s.exam_worker:
+        exam_thread=threading.Thread(target=expiry_loop,args=(stop,),daemon=True,name="exam-expiry")
+        exam_thread.start()
     yield
     stop.set()
     if worker:worker.join(timeout=5)
+    if exam_thread:exam_thread.join(timeout=5)
     engine.dispose()
 
 app=FastAPI(title="CV Mapping API",version="1.0.0",lifespan=lifespan)
-app.include_router(positions);app.include_router(batches)
+app.include_router(positions);app.include_router(batches);app.include_router(exams);app.include_router(exam_access)
 
 @app.middleware("http")
 async def security(request:Request,call_next):
@@ -43,6 +49,8 @@ async def security(request:Request,call_next):
     if request.url.path.startswith("/api/"):response.headers["Cache-Control"]="no-store"
     response.headers["X-Content-Type-Options"]="nosniff"
     response.headers["X-Frame-Options"]="DENY"
+    response.headers["Referrer-Policy"]="no-referrer"
+    response.headers["Permissions-Policy"]="camera=(self), microphone=(self)"
     return response
 
 @app.get("/api/health")

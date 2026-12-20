@@ -282,3 +282,48 @@ cd backend
 The test suite covers document parsing, structured evidence validation, credentials/cooldown selection, response error handling, field types, session tokens and Excel exports. The GitHub Actions workflow also imports the schema into a disposable MySQL 8.4 database, runs the opt-in integration tests with mocked Gemini (including 105 active positions, automatic inclusion, an interrupted/resumed analysis, winner-only extraction and Excel export), builds the React UI, and publishes the frontend artifact on successful main-branch pushes. To reproduce integration testing locally, use a disposable database named `cv_mapping_test_*`, set its connection environment variables, run `python tests/import_test_schema.py` from backend, and set `RUN_MYSQL_TESTS=1` before running pytest. Never run integration tests against an existing candidate database. Automated tests do not verify a live Gemini service or the target machine's application-control policy.
 
 API docs: http://127.0.0.1:8000/docs. Health endpoint: /api/health.
+
+## Examination module
+
+The examination feature is independent of Gemini: question authoring, OTP access, timed responses, scoring, monitoring and exports run on FastAPI/MySQL/React. Existing CV Mapping remains unchanged.
+
+### Add the examination tables to an existing database
+
+In MySQL Workbench, open and execute **database/CV_Mapping_Examination_Setup.sql** against the existing `cv_mapping_db` database. The script creates six new tables with `IF NOT EXISTS` and does not drop, change or delete existing tables or rows. Run it once after the original CV schema (safe to repeat). For a custom database name, change the first USE statement. Back up your database before any schema work. No migration tool or setup rerun is required.
+
+### Configure email OTP (backend/.env)
+
+The existing owner login and Gemini settings remain unchanged. Add these settings (do not share or commit passwords):
+
+~~~dotenv
+EXAM_SMTP_HOST=smtp.gmail.com
+EXAM_SMTP_PORT=465
+EXAM_SMTP_USER=your-authorized-sender@gmail.com
+EXAM_SMTP_APP_PASSWORD=your-google-app-password
+EXAM_PUBLIC_URL=http://127.0.0.1:5173
+EXAM_WORKER_ENABLED=true
+~~~
+
+Google App Passwords require 2-Step Verification and are not available for all account types; use an authorized sender account. The implementation uses SMTP over authenticated TLS; port 465 uses implicit TLS, other configured ports use STARTTLS. The backend generates hashed six-digit codes, expiry (10 minutes), a 60-second resend delay, five verification tries and persistent per-email/source limits. The app never exposes the OTP or SMTP password to the frontend. A request from an uninvited email receives the same generic response without sending a code. No dedicated OTP subscription is needed. For an organization-managed production email system use an approved transactional sender or OAuth-based email integration; Gmail SMTP is the implemented transport.
+
+Use `npm install` and `npm run dev` after pulling because a new frontend dependency was added. The dev/build command copies the MediaPipe WASM runtime and downloads the pinned Face Landmarker model (SHA-256 verified) to locally served assets. Face data remains inside the candidate browser. If your Windows application-control policy blocks Vite, download and extract the matching CI-built `cv-mapping-frontend` artifact into `frontend/dist`; it includes the model/runtime assets, and FastAPI serves the frontend and API with `start.ps1`. In single-origin mode use `EXAM_PUBLIC_URL=http://127.0.0.1:8000`.
+
+**Remote candidates:** Localhost URLs do not work from other devices. Deploy the app behind a public HTTPS origin, configure `EXAM_PUBLIC_URL`, append that exact origin to `APP_ORIGINS`, set `COOKIE_SECURE=true`, and restart. Use a trusted TLS deployment, protected SMTP credentials, access controls, monitored backups, data retention/deletion procedures, reverse-proxy request limits and an appropriate applicant consent/accommodation policy. Camera and microphone APIs require HTTPS or localhost. Do not email a localhost link to remote candidates.
+
+### Owner workflow
+
+1. Open **Examinations → New examination**, select an existing active position and provide the title, instructions, exam start and close date/time, duration and monitoring setting. Dates are shown in the user's local timezone and stored in UTC.
+2. Build questions: yes/no, single choice, multiple selection, dropdown, short text, descriptive, scale, numeric, date, time, single-choice grid and checkbox grid. Add optional PNG/JPEG images (512 KB each), marks, required flags and answer keys. Descriptive and questions without keys support manual scoring. File-upload questions are not provided in this version.
+3. Save a draft, then publish. Publication snapshots the latest completed, uniquely assigned position matches with valid candidate email addresses across batches. Ambiguous shared emails are excluded rather than merging identities; missing/duplicate email counts are shown. Published questions cannot be edited to protect exam integrity.
+4. Copy the private URL or use **Gmail draft**. BCC is the default to protect recipient privacy; optionally select To after the privacy warning. For large recipient sets, drafts are grouped by 35 recipients. Review and send yourself; the app does not send bulk invitations silently.
+5. Candidates verify their registered email, explicitly consent, complete camera/microphone, face calibration and fullscreen checks, then start. The backend starts and enforces the deadline (the earlier of duration and exam closing time). Answers are incrementally saved; reconnecting with the same authorized session resumes only the remaining time. Deadlines are swept by a background thread even without the candidate's browser, and are checked on each API call. A candidate can withdraw/end an attempt without pretending to complete the exam.
+6. Review results, objective marks, manually grade responses, inspect recorded events and select a review outcome. Export the results, individual answers and event summary as Excel sheets. Owners can close an examination early.
+
+### Proctoring limitations and privacy
+
+MediaPipe Face Landmarker 0.10.21 and its pinned model run locally in the candidate's browser. No webcam frames or audio are recorded or uploaded. Gaze is an approximate calibrated iris/head-position signal, not proof of cheating; lighting, glasses, camera placement and accessibility needs can affect it. The app requires a supported desktop browser and device permission for proctored exams; owners may create a non-proctored examination for accommodations. Microphone permission/track interruptions are monitored, not conversations or speech content.
+
+Fullscreen, tab visibility, camera/microphone interruption and navigation signals are recorded when available. Browsers cannot physically lock a user's computer or prevent leaving. Correlated technical events within a short window count once; after the fourth distinct technical rule event, the attempt is ended and marked **review required**. Gaze and face alerts are advisory only, not automatic disqualification. The owner must review circumstances before recording a disqualification. Browser telemetry can be interrupted or tampered with, and is not a substitute for a secure testing environment or human oversight.
+
+The integration tests use a disposable MySQL instance, synthetic candidates, a mocked SMTP sender, and simulated monitoring events. Validate actual Gmail sending, candidate-device permissions, camera calibration and network conditions before real recruitment use. The previous Gemini scheduler remains configured per active project; different-project keys must not be treated as interchangeable quota multipliers for one workload.
+
